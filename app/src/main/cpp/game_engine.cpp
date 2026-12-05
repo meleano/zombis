@@ -105,6 +105,7 @@ void GameEngine::resetWorld() {
     vehicleTurretYaw_ = 0.0f;
     barricadeActive_ = false;
     bossSpawned_ = false;
+    bossEnraged_ = false;
     bossIndex_ = -1;
     currentWave_ = 1;
     waveTimer_ = 0.0f;
@@ -511,9 +512,9 @@ void GameEngine::spawnEnemy(EnemyType type, float x, float z, float hpScale) {
             hp = 54.0f; spd = 8.4f; rad = 0.52f;
             break;
         case EnemyType::BOSS:
-            hp = 3600.0f * (1.0f + (chapter_ - 1) * 0.55f);
-            spd = 2.6f;
-            rad = 2.05f;
+            hp = 14000.0f * (1.0f + (chapter_ - 1) * 0.85f);
+            spd = 2.4f;
+            rad = 2.15f;
             break;
         default: break;
     }
@@ -556,15 +557,21 @@ void GameEngine::spawnEnemyWaveBurst(int count, bool allowSpecials) {
 }
 
 void GameEngine::spawnBoss() {
-    float hpScale = 1.0f + (currentWave_ - 1) * 0.25f;
+    // Scale Colossal Boss toughness with wave AND current squad firepower so it's always an epic showdown!
+    float waveScale = 1.0f + (currentWave_ - 1) * 0.35f;
+    float squadPowerScale = 1.0f + std::min(6.5f, static_cast<float>(logicalSquadCount_) * 0.038f)
+                            * (1.0f + (upgrades_.damageLevel - 1) * 0.14f)
+                            * upgrades_.achievementDamageBonus;
+    float hpScale = waveScale * squadPowerScale;
     spawnEnemy(EnemyType::BOSS, 0.0f, SPAWN_Z_MIN + 6.0f, hpScale);
     bossSpawned_ = true;
-    audio_.play(SoundId::BOSS_ROAR, 1.0f, 0.95f);
-    screenShake_ = 0.75f;
+    bossEnraged_ = false;
+    audio_.play(SoundId::BOSS_ROAR, 1.0f, 0.90f);
+    screenShake_ = 0.80f;
     pendingEventFlags_ |= (1 << 1);
 
     // Escort horde with the Boss!
-    int escort = (mode_ == GameMode::CHAOS) ? (80 * chaosMultiplier_) : (55 + chapter_ * 25);
+    int escort = (mode_ == GameMode::CHAOS) ? (80 * chaosMultiplier_) : (65 + chapter_ * 30);
     spawnEnemyWaveBurst(escort, true);
 }
 
@@ -1368,14 +1375,29 @@ void GameEngine::explodeAt(float x, float z, float radius, float damage, bool ch
 
 void GameEngine::damageEnemy(size_t idx, float dmg, float knockback, bool burn, bool freeze) {
     if (idx >= enemies_.count) return;
-    enemies_.hp[idx] -= dmg;
-    enemies_.hitFlash[idx] = 1.0f;
-    if (burn) enemies_.burnTimer[idx] = std::max(enemies_.burnTimer[idx], 2.5f);
-    if (freeze) enemies_.freezeTimer[idx] = std::max(enemies_.freezeTimer[idx], 4.5f);
-
     EnemyType t = static_cast<EnemyType>(enemies_.type[idx]);
-    float kbResist = (t == EnemyType::BOSS) ? 0.04f : (t == EnemyType::BRUTE ? 0.25f : 1.0f);
+
+    // Colossal Boss heavy carapace armor (35% damage mitigation + CC resistance!)
+    float effectiveDmg = (t == EnemyType::BOSS) ? (dmg * 0.65f) : dmg;
+    enemies_.hp[idx] -= effectiveDmg;
+    enemies_.hitFlash[idx] = 1.0f;
+    if (burn) enemies_.burnTimer[idx] = std::max(enemies_.burnTimer[idx], (t == EnemyType::BOSS) ? 1.5f : 2.5f);
+    if (freeze) enemies_.freezeTimer[idx] = std::max(enemies_.freezeTimer[idx], (t == EnemyType::BOSS) ? 1.8f : 4.5f);
+
+    float kbResist = (t == EnemyType::BOSS) ? 0.01f : (t == EnemyType::BRUTE ? 0.25f : 1.0f);
     enemies_.z[idx] += knockback * kbResist * 0.35f;
+
+    // Boss Enraged Phase at 50% HP: roars, accelerates, and summons fresh reinforcements!
+    if (t == EnemyType::BOSS && !bossEnraged_ && enemies_.hp[idx] > 0.0f &&
+        enemies_.hp[idx] <= enemies_.maxHp[idx] * 0.50f) {
+        bossEnraged_ = true;
+        enemies_.speed[idx] *= 1.32f;
+        audio_.play(SoundId::BOSS_ROAR, 1.0f, 0.78f);
+        screenShake_ = std::max(screenShake_, 0.85f);
+        spawnParticles(enemies_.x[idx], 2.5f, enemies_.z[idx], 45, 1.0f, 0.22f, 0.08f, 12.0f, 0.65f, 0.85f, true);
+        int rageWave = (mode_ == GameMode::CHAOS) ? (45 * chaosMultiplier_) : (35 + chapter_ * 18);
+        spawnEnemyWaveBurst(rageWave, true);
+    }
 
     if (enemies_.hp[idx] <= 0.0f) {
         float ex = enemies_.x[idx];
@@ -1389,14 +1411,15 @@ void GameEngine::damageEnemy(size_t idx, float dmg, float knockback, bool burn, 
         int xpGain = 3;
         if (t == EnemyType::BRUTE) { scrapGain = 10; xpGain = 15; }
         else if (t == EnemyType::BOSS) {
-            scrapGain = 180;
-            xpGain = 260;
-            coresEarned_ += 3;
+            scrapGain = 320;
+            xpGain = 420;
+            coresEarned_ += 4;
             bossesKilled_++;
+            bossEnraged_ = false;
             pendingEventFlags_ |= (1 << 2);
-            screenShake_ = 0.85f;
-            audio_.play(SoundId::EXPLOSION, 1.0f, 0.65f);
-            spawnParticles(ex, 2.2f, ez, 65, 1.0f, 0.35f, 0.10f, 14.0f, 0.72f, 1.0f, true);
+            screenShake_ = 0.90f;
+            audio_.play(SoundId::EXPLOSION, 1.0f, 0.62f);
+            spawnParticles(ex, 2.2f, ez, 75, 1.0f, 0.35f, 0.10f, 15.0f, 0.78f, 1.1f, true);
         } else if (t == EnemyType::EXPLODER) {
             // Volatile Exploder blows up nearby zombies too!
             explodeAt(ex, ez, 4.2f, 85.0f, false);
@@ -1440,7 +1463,7 @@ void GameEngine::updateEnemies(float dt) {
         float slowFactor = 1.0f;
         if (enemies_.freezeTimer[i] > 0.0f) {
             enemies_.freezeTimer[i] = std::max(0.0f, enemies_.freezeTimer[i] - dt);
-            slowFactor = 0.22f;
+            slowFactor = (t == EnemyType::BOSS) ? 0.65f : 0.22f;
         }
         if (enemies_.burnTimer[i] > 0.0f) {
             enemies_.burnTimer[i] = std::max(0.0f, enemies_.burnTimer[i] - dt);
@@ -1530,7 +1553,8 @@ void GameEngine::updateEnemies(float dt) {
             enemies_.attackCooldown[i] -= dt;
             if (enemies_.attackCooldown[i] <= 0.0f) {
                 enemies_.attackCooldown[i] = 0.65f;
-                float biteDmg = (t == EnemyType::BOSS) ? 70.0f : (t == EnemyType::BRUTE ? 34.0f : 15.0f);
+                float bossDmg = bossEnraged_ ? 145.0f : 105.0f;
+                float biteDmg = (t == EnemyType::BOSS) ? bossDmg : (t == EnemyType::BRUTE ? 34.0f : 15.0f);
                 if (barricadeActive_ && barricadeHp_ > 0.0f) {
                     barricadeHp_ = std::max(0.0f, barricadeHp_ - biteDmg * 0.65f);
                     if (barricadeHp_ <= 0.0f) barricadeActive_ = false;

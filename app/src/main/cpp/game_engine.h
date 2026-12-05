@@ -124,6 +124,7 @@ private:
     float gateSpawnTimer_ = 4.5f;
     float propSpawnTimer_ = 2.5f;
     bool bossSpawned_ = false;
+    bool bossEnraged_ = false;
     int bossIndex_ = -1;
 
     // Ultimates & FX
